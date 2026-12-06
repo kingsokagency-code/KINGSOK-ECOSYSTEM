@@ -28,3 +28,6 @@ yarn-error.log*
 # OS Files
 .DS_Store
 Thumbs.db
+
+# Local WhatsApp Bot Auth & Scheduler Fallback Data (NEVER COMMIT)
+/.kingsok-scheduler-data/

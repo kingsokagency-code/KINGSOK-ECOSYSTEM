@@ -1,0 +1,16 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Install production + tsx runtime dependencies cleanly
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY src/lib/scheduler ./src/lib/scheduler
+COPY worker ./worker
+
+ENV NODE_ENV=production
+EXPOSE 3001
+
+CMD ["npx", "tsx", "worker/whatsapp-bot.ts"]

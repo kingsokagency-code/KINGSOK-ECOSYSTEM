@@ -18,6 +18,7 @@ import {
   Headphones,
   Compass,
   Coins,
+  CalendarClock,
 } from "lucide-react";
 
 export default function PublicEcosystemHome() {
@@ -67,6 +68,22 @@ export default function PublicEcosystemHome() {
       badgeClass: "bg-emerald-950 text-emerald-300 border-emerald-500/40",
       accent: "from-emerald-700 to-emerald-950",
       buttonText: "Launch Admission System",
+      buttonClass: "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md",
+      active: true,
+    },
+    {
+      id: "scheduler",
+      title: "24/7 WhatsApp Group Scheduler",
+      tagline: "Automated Cloud Bot Dispatcher",
+      description:
+        "Link your WhatsApp once via QR or pairing code, pick your KINGSOK WhatsApp groups, schedule announcements or recurring updates, and close your laptop.",
+      icon: CalendarClock,
+      status: "active",
+      href: "/scheduler",
+      badge: "ACTIVE BOT",
+      badgeClass: "bg-emerald-950 text-emerald-300 border-emerald-500/40",
+      accent: "from-emerald-700 to-emerald-950",
+      buttonText: "Open Bot Scheduler",
       buttonClass: "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md",
       active: true,
     },
