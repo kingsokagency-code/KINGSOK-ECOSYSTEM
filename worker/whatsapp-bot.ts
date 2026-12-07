@@ -770,6 +770,14 @@ async function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
+process.on('unhandledRejection', (reason: any) => {
+  console.error('[KINGSOK Bot] Unhandled promise rejection (kept alive):', reason?.message || reason);
+});
+
+process.on('uncaughtException', (err: any) => {
+  console.error('[KINGSOK Bot] Uncaught exception (kept alive):', err?.message || err);
+});
+
 main().catch((err) => {
   console.error('[KINGSOK Bot] Fatal error:', err);
   process.exit(1);

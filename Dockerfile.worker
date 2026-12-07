@@ -13,4 +13,4 @@ COPY worker ./worker
 ENV NODE_ENV=production
 EXPOSE 3001
 
-CMD ["npx", "tsx", "worker/whatsapp-bot.ts"]
+CMD ["./node_modules/.bin/tsx", "worker/whatsapp-bot.ts"]

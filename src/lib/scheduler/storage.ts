@@ -68,19 +68,43 @@ function defaultLocalDb(): LocalDbSchema {
 let cachedSupabaseClient: SupabaseClient | null = null;
 let cachedModeCheck: { mode: SchedulerStorageMode; reason?: string; checkedAt: number } | null = null;
 
+function cleanEnvValue(raw?: string): string {
+  let val = (raw || '').trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
 export function getAdminSupabaseClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key =
+  let url = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const key = cleanEnvValue(
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  );
 
   if (!url || !key) return null;
 
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    url = `https://${url}`;
+  }
+
   if (!cachedSupabaseClient) {
-    cachedSupabaseClient = createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    try {
+      new URL(url);
+      cachedSupabaseClient = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    } catch (err: any) {
+      console.error(
+        `[KINGSOK Storage] Invalid NEXT_PUBLIC_SUPABASE_URL ("${url}"): ${err?.message || err}`
+      );
+      return null;
+    }
   }
   return cachedSupabaseClient;
 }
