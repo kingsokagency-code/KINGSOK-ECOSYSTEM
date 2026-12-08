@@ -857,7 +857,7 @@ async function main() {
   console.log('==============================================================');
 
   const healthServer = startHealthServer();
-  await startWhatsAppSocket({ resetUnregisteredAuth: true });
+  await startWhatsAppSocket();
 
   const loopHandle = setInterval(async () => {
     if (isStopping) return;
