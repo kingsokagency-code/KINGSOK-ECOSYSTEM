@@ -322,8 +322,11 @@ async function startWhatsAppSocket(options: { resetUnregisteredAuth?: boolean } 
 
     sock = activeSock;
 
-    activeSock.ev.on('creds.update', () => {
+    activeSock.ev.on('creds.update', (credsUpdate) => {
       if (gen !== socketGeneration) return;
+      if (credsUpdate && typeof credsUpdate === 'object') {
+        Object.assign(auth.state.creds, credsUpdate);
+      }
       credsSaveChain = credsSaveChain
         .then(() => auth.saveCreds())
         .catch((err: any) => {
@@ -393,6 +396,8 @@ async function startWhatsAppSocket(options: { resetUnregisteredAuth?: boolean } 
         const displayName = activeSock.user?.name || 'KINGSOK WhatsApp';
 
         console.log(`[KINGSOK Bot] Connected as ${displayName} (${phone || 'unknown'})`);
+        // Ensure registered credentials are flushed to Supabase immediately on open
+        credsSaveChain = credsSaveChain.then(() => auth.saveCreds()).catch(() => {});
         await updateBotStatus({
           status: 'connected',
           qr_code: null,
