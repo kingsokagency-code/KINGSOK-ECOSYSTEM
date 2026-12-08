@@ -289,28 +289,53 @@ export async function syncWhatsAppGroups(groups: WhatsAppGroupRecord[]): Promise
   if (mode === 'supabase') {
     const supabase = getAdminSupabaseClient()!;
     if (groups.length > 0) {
-      const { error } = await supabase
-        .from('whatsapp_groups')
-        .upsert(groups, { onConflict: 'jid' });
-      if (error) {
-        throw new Error(`Failed to upsert WhatsApp groups: ${error.message}`);
+      for (let i = 0; i < groups.length; i += 50) {
+        const chunk = groups.slice(i, i + 50);
+        const { error } = await supabase
+          .from('whatsapp_groups')
+          .upsert(chunk, { onConflict: 'jid' });
+        if (error) {
+          throw new Error(`Failed to upsert WhatsApp groups: ${error.message}`);
+        }
       }
-    }
-    const currentJids = new Set(groups.map((g) => g.jid));
-    const { data: existing } = await supabase.from('whatsapp_groups').select('jid');
-    if (Array.isArray(existing)) {
-      const staleJids = existing
-        .map((row: { jid: string }) => row.jid)
-        .filter((jid) => !currentJids.has(jid));
-      if (staleJids.length > 0) {
-        await supabase.from('whatsapp_groups').delete().in('jid', staleJids);
+      const currentJids = new Set(groups.map((g) => g.jid));
+      const { data: existing } = await supabase.from('whatsapp_groups').select('jid');
+      if (Array.isArray(existing)) {
+        const staleJids = existing
+          .map((row: { jid: string }) => row.jid)
+          .filter((jid) => !currentJids.has(jid));
+        if (staleJids.length > 0) {
+          await supabase.from('whatsapp_groups').delete().in('jid', staleJids);
+        }
       }
     }
     return;
   }
 
   const db = readLocalDb();
-  db.groups = groups;
+  if (groups.length > 0) {
+    db.groups = groups;
+    writeLocalDb(db);
+  }
+}
+
+export async function mergeDiscoveredGroups(groups: WhatsAppGroupRecord[]): Promise<void> {
+  if (groups.length === 0) return;
+  const { mode } = await resolveStorageMode();
+  if (mode === 'supabase') {
+    const supabase = getAdminSupabaseClient()!;
+    for (let i = 0; i < groups.length; i += 50) {
+      const chunk = groups.slice(i, i + 50);
+      await supabase.from('whatsapp_groups').upsert(chunk, { onConflict: 'jid' });
+    }
+    return;
+  }
+
+  const db = readLocalDb();
+  const map = new Map<string, WhatsAppGroupRecord>();
+  for (const g of db.groups) map.set(g.jid, g);
+  for (const g of groups) map.set(g.jid, g);
+  db.groups = Array.from(map.values());
   writeLocalDb(db);
 }
 

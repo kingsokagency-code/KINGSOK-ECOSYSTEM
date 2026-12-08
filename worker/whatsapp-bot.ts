@@ -15,6 +15,9 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  getBinaryNodeChild,
+  getBinaryNodeChildren,
+  GroupMetadata,
   makeCacheableSignalKeyStore,
   WASocket,
 } from '@whiskeysockets/baileys';
@@ -23,6 +26,7 @@ import {
   claimDueMessages,
   getBotStatus,
   listWhatsAppContactJids,
+  mergeDiscoveredGroups,
   recoverStuckProcessingMessages,
   resolveStorageMode,
   syncWhatsAppGroups,
@@ -124,6 +128,9 @@ async function teardownCurrentSocket() {
       oldSock.ev.removeAllListeners('creds.update');
       oldSock.ev.removeAllListeners('connection.update');
       oldSock.ev.removeAllListeners('groups.upsert');
+      oldSock.ev.removeAllListeners('chats.upsert');
+      oldSock.ev.removeAllListeners('contacts.upsert');
+      oldSock.ev.removeAllListeners('messaging-history.set');
       oldSock.end(undefined);
     } catch {
       // ignore
@@ -133,45 +140,103 @@ async function teardownCurrentSocket() {
   await credsSaveChain.catch(() => {});
 }
 
+async function fetchParticipatingLightweight(activeSock: WASocket): Promise<WhatsAppGroupRecord[]> {
+  const result = await activeSock.query({
+    tag: 'iq',
+    attrs: {
+      to: '@g.us',
+      xmlns: 'w:g2',
+      type: 'get',
+    },
+    content: [
+      {
+        tag: 'participating',
+        attrs: {},
+      },
+    ],
+  });
+
+  const nowIso = new Date().toISOString();
+  const groupsChild = getBinaryNodeChild(result, 'groups');
+  if (!groupsChild) return [];
+  const groupNodes = getBinaryNodeChildren(groupsChild, 'group');
+  const records: WhatsAppGroupRecord[] = [];
+  for (const node of groupNodes) {
+    const rawId = node.attrs?.id;
+    if (!rawId) continue;
+    const jid = rawId.includes('@') ? rawId : `${rawId}@g.us`;
+    const subject = node.attrs?.subject || jid;
+    const size = Number(node.attrs?.size || 0);
+    const isAnnounce = Boolean(getBinaryNodeChild(node, 'announcement'));
+    records.push({
+      jid,
+      name: subject,
+      participant_count: Number.isFinite(size) ? size : 0,
+      is_announce: isAnnounce,
+      is_bot_admin: false,
+      description: null,
+      synced_at: nowIso,
+    });
+  }
+  return records;
+}
+
 async function syncGroupsFromSocket(activeSock: WASocket) {
   try {
-    const participating = await activeSock.groupFetchAllParticipating();
-    const myJid = activeSock.user?.id?.split(':')[0] || '';
-    const myLid = (activeSock.user as any)?.lid?.split(':')[0] || '';
     const nowIso = new Date().toISOString();
+    let participating: Record<string, GroupMetadata> = {};
+    let records: WhatsAppGroupRecord[] = [];
 
-    const records: WhatsAppGroupRecord[] = Object.values(participating)
-      .map((meta) => {
-        const participants = Array.isArray(meta.participants) ? meta.participants : [];
-        const botParticipant = participants.find((p) => {
-          const pBase = p.id?.split(':')[0]?.split('@')[0] || '';
-          const pPn = (p as any).phoneNumber?.split(':')[0]?.split('@')[0] || '';
-          return (
-            (myJid && (pBase === myJid || pPn === myJid)) ||
-            (myLid && pBase === myLid)
-          );
-        });
+    try {
+      participating = await activeSock.groupFetchAllParticipating();
+      const myJid = activeSock.user?.id?.split(':')[0] || '';
+      const myLid = (activeSock.user as any)?.lid?.split(':')[0] || '';
 
-        const isAdmin =
-          botParticipant?.admin === 'admin' ||
-          botParticipant?.admin === 'superadmin' ||
-          Boolean(botParticipant?.isAdmin || botParticipant?.isSuperAdmin);
+      records = Object.values(participating)
+        .map((meta) => {
+          const participants = Array.isArray(meta.participants) ? meta.participants : [];
+          const botParticipant = participants.find((p) => {
+            const pBase = p.id?.split(':')[0]?.split('@')[0] || '';
+            const pPn = (p as any).phoneNumber?.split(':')[0]?.split('@')[0] || '';
+            return (
+              (myJid && (pBase === myJid || pPn === myJid)) ||
+              (myLid && pBase === myLid)
+            );
+          });
 
-        return {
-          jid: meta.id,
-          name: meta.subject || meta.id,
-          participant_count: meta.size ?? participants.length,
-          is_announce: Boolean(meta.announce),
-          is_bot_admin: isAdmin,
-          description: meta.desc ? meta.desc.slice(0, 300) : null,
-          synced_at: nowIso,
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
+          const isAdmin =
+            botParticipant?.admin === 'admin' ||
+            botParticipant?.admin === 'superadmin' ||
+            Boolean(botParticipant?.isAdmin || botParticipant?.isSuperAdmin);
+
+          return {
+            jid: meta.id,
+            name: meta.subject || meta.id,
+            participant_count: meta.size ?? participants.length,
+            is_announce: Boolean(meta.announce),
+            is_bot_admin: isAdmin,
+            description: meta.desc ? meta.desc.slice(0, 300) : null,
+            synced_at: nowIso,
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+    } catch (fullErr: any) {
+      console.warn('[KINGSOK Bot] Full group fetch failed, trying lightweight sync:', fullErr?.message || fullErr);
+      records = await fetchParticipatingLightweight(activeSock);
+    }
+
+    if (records.length === 0) {
+      // Secondary fallback in case full query returned empty while lightweight succeeds
+      const lightRecords = await fetchParticipatingLightweight(activeSock).catch(() => []);
+      if (lightRecords.length > 0) {
+        records = lightRecords;
+      }
+    }
 
     await syncWhatsAppGroups(records);
     lastGroupsCount = records.length;
     lastGroupSyncAt = Date.now();
+    await updateBotStatus({ last_error: null }).catch(() => {});
     console.log(`[KINGSOK Bot] Synced ${records.length} WhatsApp group(s).`);
 
     // Also harvest unique contact JIDs from participating groups so Status updates reach them
@@ -196,7 +261,9 @@ async function syncGroupsFromSocket(activeSock: WASocket) {
       await upsertWhatsAppContacts(discoveredContacts).catch(() => {});
     }
   } catch (err: any) {
-    console.error('[KINGSOK Bot] Group sync warning:', err?.message || err);
+    const msg = err?.message || String(err);
+    console.error('[KINGSOK Bot] Group sync error:', msg);
+    await updateBotStatus({ last_error: `Group sync error: ${msg}` }).catch(() => {});
   }
 }
 
@@ -406,9 +473,44 @@ async function startWhatsAppSocket(options: { resetUnregisteredAuth?: boolean } 
       }
     });
 
-    activeSock.ev.on('groups.upsert', () => {
-      if (gen === socketGeneration && isConnected) {
+    activeSock.ev.on('groups.upsert', async (newGroups) => {
+      if (gen !== socketGeneration) return;
+      const nowIso = new Date().toISOString();
+      const mapped: WhatsAppGroupRecord[] = (newGroups || [])
+        .filter((g) => g.id && g.id.endsWith('@g.us'))
+        .map((g) => ({
+          jid: g.id,
+          name: g.subject || g.id,
+          participant_count: g.size ?? g.participants?.length ?? 0,
+          is_announce: Boolean(g.announce),
+          is_bot_admin: false,
+          description: g.desc ? g.desc.slice(0, 300) : null,
+          synced_at: nowIso,
+        }));
+      if (mapped.length > 0) {
+        await mergeDiscoveredGroups(mapped).catch(() => {});
+      }
+      if (isConnected) {
         syncGroupsFromSocket(activeSock);
+      }
+    });
+
+    activeSock.ev.on('chats.upsert', async (chats) => {
+      if (gen !== socketGeneration) return;
+      const nowIso = new Date().toISOString();
+      const groupChats: WhatsAppGroupRecord[] = (chats || [])
+        .filter((ch): ch is typeof ch & { id: string } => Boolean(ch.id && ch.id.endsWith('@g.us')))
+        .map((ch) => ({
+          jid: ch.id,
+          name: ch.name || (ch as any).subject || ch.id,
+          participant_count: 0,
+          is_announce: false,
+          is_bot_admin: false,
+          description: null,
+          synced_at: nowIso,
+        }));
+      if (groupChats.length > 0) {
+        await mergeDiscoveredGroups(groupChats).catch(() => {});
       }
     });
 
@@ -428,19 +530,37 @@ async function startWhatsAppSocket(options: { resetUnregisteredAuth?: boolean } 
       }
     });
 
-    activeSock.ev.on('messaging-history.set', async ({ contacts }) => {
-      if (gen !== socketGeneration || !Array.isArray(contacts)) return;
+    activeSock.ev.on('messaging-history.set', async ({ contacts, chats }) => {
+      if (gen !== socketGeneration) return;
       const nowIso = new Date().toISOString();
-      const mapped: WhatsAppContactRecord[] = contacts
-        .filter((c) => c.id && c.id.endsWith('@s.whatsapp.net'))
-        .map((c) => ({
-          jid: c.id,
-          name: c.name || c.notify || null,
-          source: 'history_sync',
-          synced_at: nowIso,
-        }));
-      if (mapped.length > 0) {
-        await upsertWhatsAppContacts(mapped).catch(() => {});
+      if (Array.isArray(contacts)) {
+        const mapped: WhatsAppContactRecord[] = contacts
+          .filter((c) => c.id && c.id.endsWith('@s.whatsapp.net'))
+          .map((c) => ({
+            jid: c.id,
+            name: c.name || c.notify || null,
+            source: 'history_sync',
+            synced_at: nowIso,
+          }));
+        if (mapped.length > 0) {
+          await upsertWhatsAppContacts(mapped).catch(() => {});
+        }
+      }
+      if (Array.isArray(chats)) {
+        const groupChats: WhatsAppGroupRecord[] = chats
+          .filter((ch): ch is typeof ch & { id: string } => Boolean(ch.id && ch.id.endsWith('@g.us')))
+          .map((ch) => ({
+            jid: ch.id,
+            name: ch.name || (ch as any).subject || ch.id,
+            participant_count: 0,
+            is_announce: false,
+            is_bot_admin: false,
+            description: null,
+            synced_at: nowIso,
+          }));
+        if (groupChats.length > 0) {
+          await mergeDiscoveredGroups(groupChats).catch(() => {});
+        }
       }
     });
   } catch (err: any) {
